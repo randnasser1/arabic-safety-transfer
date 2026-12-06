@@ -1,0 +1,30 @@
+# datasets and anything derived from their text (never commit or redistribute)
+data/
+*.parquet
+*.xlsx
+*.tsv
+*.csv.gz
+
+# per-item predictions and model weights
+results/**/preds/
+checkpoints/
+*.safetensors
+*.bin
+*.pt
+
+# python / notebooks
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+venv/
+.venv/
+
+# tools / OS
+.claude/
+.vscode/
+.idea/
+.DS_Store
+
+# smoke-test output (tiny random model; scores mean nothing)
+results/smoke/

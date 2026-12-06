@@ -1,0 +1,54 @@
+# Core grid: RQ1 (how big is the English -> Arabic transfer gap, per dialect?) and
+# RQ2 (how many target-dialect examples close it?). See docs/protocol.md for the design.
+#
+#   python -m safetransfer.translate --mt nllb_dialect nllb_msa   # once, before translate_test
+#   python -m safetransfer.run configs/core.yaml --dry-run
+#   python -m safetransfer.run configs/core.yaml
+#
+# Estimated cost: about 8-10 GPU-hours on one Kaggle T4/P100 (an estimate from step counts, not yet
+# measured). Runs resume, so it can be split over several sessions with --only / --targets.
+
+name: core
+results_dir: results/core
+targets: [lhsab, thsab, darija, saudi, egypt17, osact22, mpold]
+seeds: [0, 1, 2]
+
+# datasets pooled for leave-one-dataset-out (each capped, target removed)
+lodo_pool: [lhsab, thsab, darija, saudi, egypt17, osact22, mpold]
+lodo_cap: 2000
+
+train:
+  lr: 2.0e-5
+  batch_size: 16
+  max_len: 128
+  source_epochs: 2
+  min_steps: 200
+  min_epochs: 3
+  max_epochs: 20
+  fp16: true
+
+experiments:
+  - name: en_zeroshot        # English-trained multilingual classifier applied directly to Arabic
+    models: [xlmr, mbert]
+    source: olid
+    shots: [0]
+
+  - name: translate_test     # Arabic -> English MT, then an English RoBERTa classifier
+    models: [roberta]
+    source: olid
+    shots: [0]
+    translate: [nllb_dialect, nllb_msa]
+
+  - name: ar_fewshot         # pre-trained checkpoint + k target-dialect examples (no English data)
+    models: [xlmr, arabert, marbert]
+    shots: [100, 500, 2000, full]
+
+  - name: en_then_ar         # English first, then k target-dialect examples: does English data still help?
+    models: [xlmr]
+    source: olid
+    shots: [100, 500, 2000]
+
+  - name: cross_dialect      # other Arabic datasets first (leave-one-out), then k target examples
+    models: [marbert]
+    source: lodo
+    shots: [0, 100, 500]

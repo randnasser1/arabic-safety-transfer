@@ -1,0 +1,50 @@
+# A quick CPU check that the whole pipeline runs (about 5-10 minutes on a laptop). It uses a tiny
+# random model, so its scores mean nothing.
+#
+#   python -m safetransfer.translate --mt opus --datasets lhsab --limit 64
+#   python -m safetransfer.run configs/smoke.yaml
+#   python -m safetransfer.analyze results/smoke
+
+name: smoke
+results_dir: results/smoke
+targets: [lhsab, egypt17]
+seeds: [0]
+source_cap: 200
+test_cap: 64
+lodo_pool: [lhsab, thsab, egypt17]
+lodo_cap: 100
+
+train:
+  batch_size: 16
+  eval_batch_size: 32
+  max_len: 48
+  source_epochs: 1
+  min_steps: 5
+  min_epochs: 1
+  max_epochs: 2
+  fp16: false
+  pad_to_max: true
+
+experiments:
+  - name: en_zeroshot
+    models: [hf-internal-testing/tiny-random-BertForSequenceClassification]
+    source: olid
+    shots: [0]
+  - name: translate_test
+    models: [hf-internal-testing/tiny-random-BertForSequenceClassification]
+    source: olid
+    shots: [0]
+    translate: [opus]
+    targets: [lhsab]
+  - name: ar_fewshot
+    models: [hf-internal-testing/tiny-random-BertForSequenceClassification]
+    shots: [100, 500, 2000, full]   # egypt17 has 765 training items: k=2000 is skipped, "full" is 765
+    targets: [egypt17]
+  - name: en_then_ar
+    models: [hf-internal-testing/tiny-random-BertForSequenceClassification]
+    source: olid
+    shots: [100]
+  - name: cross_dialect
+    models: [hf-internal-testing/tiny-random-BertForSequenceClassification]
+    source: lodo
+    shots: [0, 100]

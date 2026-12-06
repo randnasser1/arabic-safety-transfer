@@ -1,0 +1,12 @@
+# torch is preinstalled on Kaggle and Colab; install it yourself for local GPU runs (pytorch.org).
+transformers>=4.36
+sentencepiece          # NLLB and Marian (translate-test) tokenizers
+sacremoses             # Marian (opus-mt) tokenizer
+pandas>=2.0
+numpy
+scikit-learn
+pyarrow                # parquet
+openpyxl               # T-HSAB, MPOLD and the Egyptian set ship as .xlsx
+pyyaml
+matplotlib
+pytest                 # tests only
