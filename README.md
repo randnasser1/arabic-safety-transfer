@@ -64,8 +64,9 @@ baseline and seed SDs. The full protocol was fixed before any results: [docs/pro
 ## Run it
 
 **Kaggle or Colab (free GPU):** open
-[`notebooks/run_on_kaggle_or_colab.ipynb`](notebooks/run_on_kaggle_or_colab.ipynb), set `REPO_URL`, turn on a
-GPU (and Internet on Kaggle), and run all cells. The core grid is roughly 8-10 GPU-hours (estimated). Runs
+[`notebooks/run_on_kaggle_or_colab.ipynb`](notebooks/run_on_kaggle_or_colab.ipynb), turn on a GPU (and
+Internet on Kaggle), and run all cells. It clones this repository, or on Kaggle uses the repository folder
+if you add it as a private dataset. The core grid is roughly 8-10 GPU-hours (estimated). Runs
 resume, so it can be spread over several sessions.
 
 **Locally:**
