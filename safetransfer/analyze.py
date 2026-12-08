@@ -198,10 +198,9 @@ def _curve(ax, d: pd.DataFrame, colour: str, marker: str, linestyle: str = "-", 
             markeredgecolor="white", markeredgewidth=1, label=name)
 
 
-def _reference(ax, value: float, text: str, style: str, below: bool = False):
-    ax.axhline(value, color=REF, linewidth=1.2, linestyle=style)
-    ax.annotate(text, xy=(1, value), xycoords=("axes fraction", "data"), xytext=(-2, -3 if below else 3),
-                textcoords="offset points", ha="right", va="top" if below else "bottom", fontsize=7, color=INK_2)
+def _reference(ax, value: float, label: str, style: str):
+    # named in the shared legend, not in the panel: in-panel labels collide with the curves and with each other
+    ax.axhline(value, color=REF, linewidth=1.2, linestyle=style, label=label, zorder=1)
 
 
 def _finish(fig, axes, title: str, path: Path, legend_title: str = ""):
@@ -211,11 +210,25 @@ def _finish(fig, axes, title: str, path: Path, legend_title: str = ""):
             if l and l not in labels:
                 handles.append(h)
                 labels.append(l)
+    # model curves (they have markers) on the first legend row, reference lines on the second; the legend fills
+    # column by column, so interleave them
+    is_ref = [h.get_marker() in (None, "", "None") for h in handles]
+    series = [(h, l) for (h, l), r in zip(zip(handles, labels), is_ref) if not r]
+    refs = [(h, l) for (h, l), r in zip(zip(handles, labels), is_ref) if r]
+    if refs and len(refs) <= len(series):
+        ncol = len(series)
+        order = [x for i, s in enumerate(series) for x in ([s, refs[i]] if i < len(refs) else [s])]
+    else:
+        ncol = min(4, len(handles))
+        order = list(zip(handles, labels))
     if handles:
-        fig.legend(handles, labels, loc="upper center", ncol=min(4, len(labels)), frameon=False, fontsize=8,
-                   bbox_to_anchor=(0.5, 0.995), title=legend_title or None, labelcolor=INK)
-    fig.suptitle(title, fontsize=10, color=INK, y=0.945 if handles else 0.99, x=0.01, ha="left")
-    fig.tight_layout(rect=(0, 0, 1, 0.925 if handles else 0.97))
+        fig.legend([h for h, _ in order], [l for _, l in order], loc="upper center", ncol=ncol, frameon=False,
+                   fontsize=8, handlelength=3.2, bbox_to_anchor=(0.5, 0.995), title=legend_title or None,
+                   labelcolor=INK)
+    rows = int(np.ceil(len(handles) / ncol)) if handles else 0
+    top = 1 - 0.035 * rows  # the legend takes the top strip, the title sits under it
+    fig.suptitle(title, fontsize=10, color=INK, y=top - 0.01, x=0.01, ha="left")
+    fig.tight_layout(rect=(0, 0, 1, top - 0.02))
     for ext in ("png", "pdf"):
         fig.savefig(path.with_suffix(f".{ext}"), dpi=200, facecolor="white")
 
@@ -235,17 +248,15 @@ def fig_learning_curves(s: pd.DataFrame, out: Path) -> bool:
                 _curve(ax, d, MODEL_COLOURS[m], MODEL_MARKERS[m], name=f"{MODEL_NAMES[m]}, target data only")
         en = s[(s["target"] == t) & (s["experiment"] == "en_zeroshot") & (s["model"] == "xlmr") & (s["source"] == "olid")]
         if len(en):
-            _reference(ax, en["macro_f1"].iloc[0], "XLM-R English zero-shot", "--", below=True)
+            _reference(ax, en["macro_f1"].iloc[0], "XLM-R, English zero-shot (no target data)", "--")
         tt = s[(s["target"] == t) & (s["experiment"] == "translate_test") & (s["mt"] == "nllb_dialect")]
         if len(tt):
-            _reference(ax, tt["macro_f1"].iloc[0], "translate-test", ":")
+            _reference(ax, tt["macro_f1"].iloc[0], "translate-test + RoBERTa (no target data)", ":")
         n_all = few[few["target"] == t]["n_train"].max()
         _x_axis(ax, n_all)
         ax.set_title(f"{t} · {registry.get(t).region}  (all = {int(n_all):,})", fontsize=9, color=INK, loc="left")
         _style(ax)
     axes[0].set_ylabel("macro-F1", fontsize=8, color=INK_2)
-    lo, hi = axes[0].get_ylim()
-    axes[0].set_ylim(lo - 0.06 * (hi - lo), hi)  # room for the label under the lowest reference line (y is shared)
     _finish(fig, axes, "How many target-dialect examples close the gap? (mean ± 1 SD over seeds; last point = all training data)",
             out / "fig_learning_curves")
     plt.close(fig)
@@ -294,8 +305,10 @@ def fig_transfer_gap(s: pd.DataFrame, out: Path) -> bool:
     lo = np.nanmin(np.vstack(list(vals.values())), axis=0)
     hi = np.nanmax(np.vstack(list(vals.values())), axis=0)
     ax.hlines(y, lo, hi, color=GRID, linewidth=3, zorder=1)
-    for name, _, colour, marker in series:
-        ax.scatter(vals[name], y, color=colour, marker=marker, s=46, zorder=3, edgecolor="white", linewidth=1, label=name)
+    # a small vertical dodge so that near-equal values do not hide each other
+    for (name, _, colour, marker), dy in zip(series, (0.0, 0.14, -0.14)):
+        ax.scatter(vals[name], y + dy, color=colour, marker=marker, s=46, zorder=3, edgecolor="white", linewidth=1,
+                   label=name)
     ax.set_yticks(y, [f"{t} ({registry.get(t).region})" for t in tg], fontsize=8, color=INK)
     ax.set_xlabel("macro-F1", fontsize=8, color=INK_2)
     ax.grid(axis="x", color=GRID, linewidth=0.8)
