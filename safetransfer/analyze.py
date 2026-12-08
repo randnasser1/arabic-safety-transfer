@@ -130,6 +130,32 @@ def table_curves(s: pd.DataFrame, target: str) -> str:
     return to_md(t[sorted(t.columns, key=K_ORDER.get)])
 
 
+def table_fit(df: pd.DataFrame) -> str:
+    """Per condition: runs whose target training did not move the loss off the label entropy, runs that predicted
+    one class for every test item, and runs whose stage 1 needed a restart (or failed even after restarts)."""
+    d = df.copy()
+    for col in ("fit_failed", "source_attempts", "source_failed"):
+        if col not in d:
+            d[col] = np.nan  # records written before these fields existed
+    d["constant"] = d["pred_pos_rate"].isin([0.0, 1.0])
+    d["condition"] = [label(r) for _, r in d.iterrows()]
+
+    def count(hit: pd.Series, of: pd.Series) -> str:
+        return f"{int((hit & of).sum())}/{int(of.sum())}" if of.sum() else "-"
+
+    rows = []
+    for (cond, k), g in d.groupby(["condition", "k"], sort=False):
+        trained = g["fit_failed"].notna() & (g["n_target_train"] > 0)
+        staged = g["source_attempts"].fillna(0) > 0
+        rows.append({"condition": cond, "k": k, "runs": len(g),
+                     "target training did not fit": count(g["fit_failed"].eq(True), trained),
+                     "constant predictions": count(g["constant"], pd.Series(True, index=g.index)),
+                     "stage 1 restarted": count(g["source_attempts"].fillna(0) > 1, staged),
+                     "stage 1 failed": count(g["source_failed"].eq(True), staged)})
+    t = pd.DataFrame(rows).sort_values(["condition", "k"], key=lambda c: c.map(K_ORDER) if c.name == "k" else c)
+    return to_md(t.set_index("condition"))
+
+
 # ------------------------------------------------------------------------------------------- figures
 
 def _style(ax):
@@ -316,7 +342,12 @@ def main(argv: list[str] | None = None) -> int:
     md = [f"# Results: {args.results_dir.name}\n", f"{len(df)} runs. Cells are macro-F1, mean ± SD over seeds.\n",
           "## Zero-shot transfer and the in-dialect ceiling (macro-F1)\n", table_transfer(s),
           "## Same conditions, AUROC (ranking quality, independent of the 0.5 threshold)\n", table_transfer(s, "auroc"),
-          "## Predicted vs. true offensive rate in zero-shot conditions (calibration shift)\n", table_calibration(s)]
+          "## Predicted vs. true offensive rate in zero-shot conditions (calibration shift)\n", table_calibration(s),
+          "## Training fit (counts of runs)\n",
+          "\"Did not fit\": the last-epoch training loss was still at least 0.9 x the label entropy, i.e. barely better "
+          "than predicting the class prior. Stage 1 (English or other-dialect training) is retrained with a new seed "
+          "when this happens (docs/protocol.md); target training is not. \"Constant\": the same class for every test "
+          "item.\n", table_fit(df)]
     for t in targets_in(s):
         md += [f"## Learning curve: {t} ({registry.get(t).dialect})\n", table_curves(s, t)]
     (args.results_dir / "tables.md").write_text("\n".join(md), encoding="utf-8")

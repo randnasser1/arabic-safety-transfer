@@ -1,5 +1,5 @@
 # Extensions to the core grid, written to the same results folder so the analysis sees them together.
-# Run after core.yaml if GPU time allows (roughly another 8-10 GPU-hours, estimated).
+# Run after core.yaml if GPU time allows (roughly another 5-7 GPU-hours, scaled from core.yaml's time).
 #
 #   python -m safetransfer.translate --mt opus
 #   python -m safetransfer.run configs/extended.yaml

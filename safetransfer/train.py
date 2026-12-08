@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import random
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -25,6 +26,10 @@ MODELS = {
     "camelbert": "CAMeL-Lab/bert-base-arabic-camelbert-da",
 }
 
+# With fp16, GradScaler skips the first optimiser step(s) while it finds a loss scale that does not overflow;
+# the scheduler still steps, so PyTorch warns once per run. Harmless, and it floods the notebook log.
+warnings.filterwarnings("ignore", message=r"Detected call of `lr_scheduler\.step\(\)` before `optimizer\.step\(\)`")
+
 
 @dataclass
 class TrainConfig:
@@ -41,6 +46,11 @@ class TrainConfig:
     max_epochs: int = 20  # ... but never more than this many
     fp16: bool = True
     pad_to_max: bool = False  # fixed-length batches: much faster on CPU (smoke tests); slower on GPU
+    # Stage 1 counts as failed if its last-epoch mean loss is still at least this share of the label entropy
+    # (the loss of always predicting the class prior). It is then retrained with a new seed, at most
+    # source_restarts times. Training loss only: no dev or test data is looked at. See docs/protocol.md.
+    failed_loss_ratio: float = 0.9
+    source_restarts: int = 2
 
     def target_epochs(self, n: int) -> int:
         steps_per_epoch = math.ceil(n / self.batch_size)
@@ -52,6 +62,12 @@ def set_seed(seed: int) -> None:
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
+
+
+def label_entropy(labels) -> float:
+    """Entropy (nats) of the label distribution: the cross-entropy of a model that only learnt the class prior."""
+    p = float(np.mean(labels))
+    return 0.0 if p in (0.0, 1.0) else float(-(p * math.log(p) + (1 - p) * math.log(1 - p)))
 
 
 def device() -> torch.device:
@@ -77,7 +93,9 @@ def _batches(n: int, size: int, shuffle: bool, gen: torch.Generator | None = Non
         yield order[i : i + size]
 
 
-def fine_tune(model, tok, texts: list[str], labels: list[int], epochs: int, cfg: TrainConfig, seed: int, log=print):
+def fine_tune(model, tok, texts: list[str], labels: list[int], epochs: int, cfg: TrainConfig, seed: int, log=print,
+              log_epochs: bool = True) -> float:
+    """Train in place. Returns the mean training loss of the last epoch."""
     dev = device()
     use_amp = cfg.fp16 and dev.type == "cuda"
     model.train()
@@ -93,7 +111,8 @@ def fine_tune(model, tok, texts: list[str], labels: list[int], epochs: int, cfg:
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     gen = torch.Generator().manual_seed(seed)
     y_all = torch.tensor(labels, dtype=torch.long)
-    step = 0
+    step, mean_loss = 0, float("nan")
+    n_batches = math.ceil(len(texts) / cfg.batch_size)
     for epoch in range(epochs):
         running = 0.0
         for idx in _batches(len(texts), cfg.batch_size, shuffle=True, gen=gen):
@@ -109,9 +128,11 @@ def fine_tune(model, tok, texts: list[str], labels: list[int], epochs: int, cfg:
             sched.step()
             running += loss.item()
             step += 1
-        log(f"    epoch {epoch + 1}/{epochs}  steps {step}/{total}  mean loss {running / max(1, math.ceil(len(texts) / cfg.batch_size)):.4f}")
+        mean_loss = running / max(1, n_batches)
+        if log_epochs:
+            log(f"    epoch {epoch + 1}/{epochs}  steps {step}/{total}  mean loss {mean_loss:.4f}")
     model.eval()
-    return model
+    return mean_loss
 
 
 @torch.no_grad()

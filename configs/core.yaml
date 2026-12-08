@@ -5,8 +5,8 @@
 #   python -m safetransfer.run configs/core.yaml --dry-run
 #   python -m safetransfer.run configs/core.yaml
 #
-# Estimated cost: about 8-10 GPU-hours on one Kaggle T4/P100 (an estimate from step counts, not yet
-# measured). Runs resume, so it can be split over several sessions with --only / --targets.
+# Cost: roughly 7-9 GPU-hours on one Kaggle T4, judging from the first attempt's log (December 2026).
+# Runs resume, so it can be split over several sessions (--hours, --only, --targets).
 
 name: core
 results_dir: results/core

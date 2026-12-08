@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pandas as pd
 import torch
+import transformers
 from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
 from . import registry
@@ -69,6 +70,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--beams", type=int, default=4)
     args = ap.parse_args(argv)
+    # NLLB's generation config sets max_length=200 next to our max_new_tokens=256 (which wins), and transformers
+    # warns about that on every batch
+    transformers.logging.set_verbosity_error()
 
     for mt in args.mt:
         for name in args.datasets:

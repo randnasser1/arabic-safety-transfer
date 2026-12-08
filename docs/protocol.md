@@ -69,6 +69,17 @@ One setting for all models is the fair default, but some models may need a diffe
 small k (XLM-R is known to be unstable there). If a run collapses to the majority class, it is reported as
 such, not re-tuned on the test set.
 
+Training failures are judged from the training loss alone, never from dev or test scores. A stage counts as
+"did not fit" when its last-epoch mean training loss is still at least 0.9 × the entropy of its training labels,
+which is the loss of a model that has learnt only the class prior. (Added after the first run; see the changes at the end.)
+
+- **Stage 1 (source):** if it did not fit, it is retrained with training seed + 1000, then + 2000, at most
+  twice. The new seed changes the head initialisation and the data order. The run's own seed still fixes the
+  few-shot sample and the other-dialect source sample. Every run records the number of attempts.
+- **Stage 2 (target):** it is not retried. Each run records its final training loss, and the analysis reports
+  how many runs did not fit, per condition. How well a model fits k dialect examples on a fixed budget is part
+  of RQ2.
+
 Seeds 0, 1 and 2 (k = 100 also gets 3 and 4 in the extended grid). A seed fixes the few-shot sample, the
 classifier-head initialisation and the data order together, so the SD over seeds covers all three.
 
@@ -114,10 +125,18 @@ handles this in four ways:
 
 ## Compute
 
-Estimated from step counts, not yet measured: about 8-10 GPU-hours for `core.yaml` on one Kaggle T4 or P100,
-and about as much again for `extended.yaml`. Kaggle's free tier gives a weekly GPU quota (about 30 hours at the
-time of writing; check your account) and sessions of up to 12 hours. Runs append to `runs.jsonl` and finished
-runs are skipped, so a grid can be split across sessions (`--only`, `--targets`).
+From the first attempt's log on a Kaggle T4 (December 2026), `core.yaml` takes roughly 7-9 GPU-hours:
+- **Measured:** 4.9 hours of per-run time across 418 runs. The largest single run, XLM-R on all OSACT 2022
+  training data, took 5 minutes.
+- **Estimated from step rates:** about 1.7 hours for the 30 stage-1 trainings.
+- **Not timed:** translating the test sets, which probably takes about an hour.
+
+`extended.yaml` needs about as much again. Kaggle's free tier gives a weekly GPU quota (about 30 hours at the
+time of writing; check your account) and sessions of up to 12 hours.
+
+Runs append to `runs.jsonl` and finished runs are skipped, so a grid can be split across sessions (`--only`,
+`--targets`). `--hours` stops starting new runs once a time budget is used up, so a session always ends with
+its results written out.
 
 ## Ethics and safety
 
@@ -149,4 +168,27 @@ runs are skipped, so a grid can be split across sessions (`--only`, `--targets`)
 
 ## Changes after the protocol was fixed
 
-_None yet._
+**2026-12-08, after the first attempt at `core.yaml` on Kaggle.** That attempt logged 418 of the 462 runs.
+These changes were triggered by its training losses, not by its test scores.
+
+1. **Stage-1 restart rule (see Training).**
+   - *What happened:* XLM-R's stage-1 training on OLID with seed 0 ended at a mean loss of 0.637. That equals
+     the label entropy (0.636), so it learnt only the class prior.
+   - *Comparison:* XLM-R seeds 1 and 2 ended at 0.415 and 0.417. Every other stage-1 run (mBERT and RoBERTa on
+     OLID, MARBERT on the other dialects) ended at about 0.65 × its label entropy or less.
+   - *Consequence:* all 27 runs built on that checkpoint (7 zero-shot, 20 English-first) started from a model
+     that predicts "not offensive" for everything. They are re-run under the rule.
+   - *Effect on other runs:* none. Attempt 0 uses the original seed, so runs whose stage 1 passes follow exactly
+     the procedure used before.
+2. **Target-stage fit is recorded, not retried.**
+   - *Why no restart:* in the same attempt, XLM-R's final training loss on dialect data was spread
+     continuously from about 0.8 × to 1.05 × the label entropy, with no gap between failed runs and slow ones.
+     A cut-off there would be arbitrary.
+   - *Why it belongs in the results:* how well a model fits under the fixed budget is part of RQ2.
+   - *AraBERT and MARBERT:* none of their target runs came near the threshold.
+   - *What changed:* the runs now record the loss, and `analyze` reports a "Training fit" table.
+3. **Bookkeeping only (no effect on scores):**
+   - a time budget (`--hours`);
+   - `results/<name>/log.txt`, the full log, because the notebook cut its long output;
+   - `--forget`, to re-run chosen runs;
+   - the notebook continues from a previous Kaggle output, including its translations.

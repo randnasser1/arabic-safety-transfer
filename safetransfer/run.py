@@ -4,6 +4,8 @@ Kaggle/Colab session times out.
     python -m safetransfer.run configs/core.yaml --dry-run      # list the runs
     python -m safetransfer.run configs/core.yaml                # run them
     python -m safetransfer.run configs/core.yaml --only en_zeroshot ar_fewshot --targets lhsab
+    python -m safetransfer.run configs/core.yaml --hours 10.5         # stop starting new runs after 10.5 h
+    python -m safetransfer.run configs/core.yaml --forget "en_*__xlmr__olid__*__s0"   # re-run these runs
 
 Each run is (experiment, model, source, target, k, seed, mt):
   source  None        start from the pre-trained checkpoint
@@ -18,6 +20,7 @@ Each run is (experiment, model, source, target, k, seed, mt):
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import gc
 import json
 import sys
@@ -35,7 +38,7 @@ import yaml
 from . import metrics, registry
 from .sampling import nested_stratified_sample
 from .textnorm import dedup_key
-from .train import MODELS, TrainConfig, fine_tune, load, predict_proba, set_seed
+from .train import MODELS, TrainConfig, fine_tune, label_entropy, load, predict_proba, set_seed
 from .translate import translated_path
 
 
@@ -147,9 +150,38 @@ def done_ids(results_dir: Path) -> set[str]:
     return {json.loads(line)["run_id"] for line in path.read_text(encoding="utf-8").splitlines() if line.strip()}
 
 
-def execute(cfg: dict, runs: list[Run], log=print) -> None:
+def forget(results_dir: Path, patterns: list[str]) -> list[str]:
+    """Remove the records whose run_id matches any glob pattern, so the next run redoes them.
+    The old file is kept as runs.jsonl.bak."""
+    path = results_dir / "runs.jsonl"
+    if not path.exists():
+        return []
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    drop = [line for line in lines if any(fnmatch.fnmatchcase(json.loads(line)["run_id"], pat) for pat in patterns)]
+    if drop:
+        path.with_name("runs.jsonl.bak").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        keep = [line for line in lines if line not in drop]
+        path.write_text("".join(line + "\n" for line in keep), encoding="utf-8")
+    return [json.loads(line)["run_id"] for line in drop]
+
+
+def _release_memory() -> None:  # call after dropping the last reference to a model
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def execute(cfg: dict, runs: list[Run], log=print, hours: float | None = None) -> int:
+    """Run every unfinished run. Returns how many are still unfinished (non-zero if the time budget ran out)."""
     results_dir = Path(cfg["results_dir"])
     (results_dir / "preds").mkdir(parents=True, exist_ok=True)
+    logfile = open(results_dir / "log.txt", "a", encoding="utf-8")
+
+    def say(msg: str) -> None:  # the notebook may truncate long output; log.txt keeps all of it
+        log(msg)
+        logfile.write(msg + "\n")
+        logfile.flush()
+
     defaults = TrainConfig()
     unknown = set(cfg.get("train") or {}) - {f.name for f in fields(TrainConfig)}
     if unknown:
@@ -159,7 +191,9 @@ def execute(cfg: dict, runs: list[Run], log=print) -> None:
     data = Data(cfg["processed_dir"])
     done = done_ids(results_dir)
     todo = [r for r in runs if r.run_id not in done]
-    log(f"{len(runs)} runs in grid, {len(runs) - len(todo)} already done, {len(todo)} to do")
+    deadline = time.time() + hours * 3600 if hours else None
+    say(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] {len(runs)} runs in grid, {len(runs) - len(todo)} already done, "
+        f"{len(todo)} to do" + (f", time budget {hours:.2f} h" if hours else ""))
     env = {
         "torch": torch.__version__,
         "transformers": transformers.__version__,
@@ -170,28 +204,51 @@ def execute(cfg: dict, runs: list[Run], log=print) -> None:
     for r in todo:
         groups.setdefault(r.stage1_key, []).append(r)
 
+    finished = 0
     for gi, (key, group) in enumerate(groups.items(), 1):
+        if deadline and time.time() > deadline:
+            break
         model_name, source, seed, _ = key
-        log(f"\n=== group {gi}/{len(groups)}: model={model_name} source={source} seed={seed} ({len(group)} runs)")
+        say(f"\n=== group {gi}/{len(groups)}: model={model_name} source={source} seed={seed} ({len(group)} runs)")
         state, n_source, t_source = None, 0, 0.0
+        src_info = {"source_loss": None, "source_loss_ratio": None, "source_attempts": 0, "source_failed": False}
         if source:
             t0 = time.time()
             src = source_set(group[0], data, cfg)
             n_source = len(src)
-            log(f"  stage 1: fine-tuning on {source} ({n_source} examples, {tcfg.source_epochs} epochs)")
-            tok, model = load(model_name, seed)
-            fine_tune(model, tok, src["text"].tolist(), src["label"].tolist(), tcfg.source_epochs, tcfg, seed, log)
+            h_src = label_entropy(src["label"].values)
+            for attempt in range(tcfg.source_restarts + 1):
+                train_seed = seed + 1000 * attempt  # attempt 0 is exactly the original seed
+                say(f"  stage 1: fine-tuning on {source} ({n_source} examples, {tcfg.source_epochs} epochs, "
+                    f"training seed {train_seed})")
+                tok, model = load(model_name, train_seed)
+                loss = fine_tune(model, tok, src["text"].tolist(), src["label"].tolist(), tcfg.source_epochs, tcfg,
+                                 train_seed, say)
+                ratio = loss / h_src if h_src else float("nan")
+                failed = bool(ratio >= tcfg.failed_loss_ratio)
+                src_info = {"source_loss": round(loss, 4), "source_loss_ratio": round(ratio, 3),
+                            "source_attempts": attempt + 1, "source_failed": failed}
+                if not failed:
+                    break
+                last = attempt == tcfg.source_restarts
+                say(f"  stage 1 did not learn: final loss {loss:.4f} is {ratio:.2f} x the label entropy "
+                    f"({h_src:.4f}); " + ("no restarts left, its runs are flagged source_failed" if last else "restarting"))
+                if not last:
+                    model = None
+                    _release_memory()
             state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             t_source = time.time() - t0
 
         for r in group:
+            if deadline and time.time() > deadline:
+                break
             t0 = time.time()
             pool = data.split(r.target, "train")
             if r.k == "full":
                 train = pool
             elif r.k > 0:
                 if r.k > len(pool):
-                    log(f"  skip {r.run_id}: k={r.k} > {len(pool)} training items")
+                    say(f"  skip {r.run_id}: k={r.k} > {len(pool)} training items")
                     continue
                 train = pool.iloc[nested_stratified_sample(pool["label"].values, r.k, r.seed)]
             else:
@@ -200,11 +257,17 @@ def execute(cfg: dict, runs: list[Run], log=print) -> None:
                 model.load_state_dict(state)
             else:
                 tok, model = load(model_name, seed)
+            fit = {"train_loss": None, "train_loss_ratio": None, "fit_failed": None}
             if len(train):
                 epochs = tcfg.target_epochs(len(train))
-                log(f"  {r.run_id}: fine-tuning on {len(train)} target examples, {epochs} epochs")
                 set_seed(r.seed)
-                fine_tune(model, tok, train["text"].tolist(), train["label"].tolist(), epochs, tcfg, r.seed, log)
+                loss = fine_tune(model, tok, train["text"].tolist(), train["label"].tolist(), epochs, tcfg, r.seed, say,
+                                 log_epochs=False)
+                h = label_entropy(train["label"].values)
+                ratio = loss / h if h else float("nan")
+                # reported, not retried: how well each model fits k dialect examples is part of the question
+                fit = {"train_loss": round(loss, 4), "train_loss_ratio": round(ratio, 3),
+                       "fit_failed": bool(ratio >= tcfg.failed_loss_ratio)}
             test = data.test(r.target, r.mt, cfg.get("test_cap"))
             prob = predict_proba(model, tok, test["text"].tolist(), tcfg)
             m = metrics.compute(test["label"].values, prob)
@@ -216,8 +279,10 @@ def execute(cfg: dict, runs: list[Run], log=print) -> None:
                 "n_target_train": len(train),
                 "n_source": n_source,
                 **m,
+                **fit,
+                **src_info,
                 "seconds": round(time.time() - t0, 1),
-                "source_seconds": round(t_source, 1),  # stage-1 time, shared by every run in the group
+                "source_seconds": round(t_source, 1),  # stage-1 time (all attempts), shared by the group's runs
                 "finished": time.strftime("%Y-%m-%d %H:%M:%S"),
                 **env,
             }
@@ -226,15 +291,24 @@ def execute(cfg: dict, runs: list[Run], log=print) -> None:
             )
             with open(results_dir / "runs.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec) + "\n")
-            log(f"  done {r.run_id}: macro-F1 {m['macro_f1']:.3f}  AUROC {m['auroc']:.3f}  ({rec['seconds']}s)")
+            finished += 1
+            train_note = (f"  train loss {fit['train_loss']:.4f} ({fit['train_loss_ratio']:.2f} x entropy"
+                          f"{', did not fit' if fit['fit_failed'] else ''})") if len(train) else ""
+            say(f"  done {r.run_id}: macro-F1 {m['macro_f1']:.3f}  AUROC {m['auroc']:.3f}  "
+                f"({len(train)} target ex.){train_note}  ({rec['seconds']}s)")
             if state is None:
-                del model
-                gc.collect()
-                torch.cuda.empty_cache()
+                model = None
+                _release_memory()
         if state is not None:
-            del model, state
-            gc.collect()
-            torch.cuda.empty_cache()
+            model = state = None
+            _release_memory()
+
+    skipped = sum(1 for r in todo if r.k != "full" and r.k > 0 and r.k > len(data.split(r.target, "train")))
+    left = len(todo) - finished - skipped
+    say(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] finished {finished} runs this session; " +
+        (f"{left} left: time budget used up, run again to continue" if left else "grid complete"))
+    logfile.close()
+    return left
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -244,11 +318,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--targets", nargs="+", help="restrict to these target datasets")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--results-dir", type=Path, help="override results_dir from the config")
+    ap.add_argument("--hours", type=float, help="start no new run after this many hours (Kaggle ends sessions at 12 h)")
+    ap.add_argument("--forget", nargs="+", metavar="PATTERN",
+                    help="delete the records whose run_id matches these globs (backup: runs.jsonl.bak), then run")
     args = ap.parse_args(argv)
+    transformers.logging.set_verbosity_error()  # weight-loading reports and similar notices
 
     cfg = load_config(args.config)
     if args.results_dir:
         cfg["results_dir"] = str(args.results_dir)
+    if args.forget:
+        dropped = forget(Path(cfg["results_dir"]), args.forget)
+        print(f"forgot {len(dropped)} finished runs; they will be run again" + (":" if dropped else ""))
+        for rid in dropped:
+            print("  ", rid)
     runs, skipped = expand(cfg, args.only, args.targets)
     for s in skipped:
         print("not a valid run, skipped:", s)
@@ -258,7 +341,7 @@ def main(argv: list[str] | None = None) -> int:
         print(table.groupby(["experiment", "model"]).agg(runs=("target", "size"), done=("done", "sum")).to_string())
         print(f"\n{len(runs)} runs, {len({r.stage1_key for r in runs if r.source})} stage-1 (source) trainings")
         return 0
-    execute(cfg, runs)
+    execute(cfg, runs, hours=args.hours)
     return 0
 
 

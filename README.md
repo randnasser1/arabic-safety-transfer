@@ -13,9 +13,11 @@ General offensive and abusive language stands in for the harms Malaki looked for
 exists for it in several dialects, and it is a safe proxy: **no data is created, collected or generated
 here.**
 
-**Status (December 2026): setup complete, no results yet.** The data pipeline, experiments and analysis
-are implemented and tested: 15 unit tests, plus an end-to-end CPU run of every experiment type with a tiny
-random model. The GPU runs on Kaggle come next.
+**Status (December 2026): no results yet.** The data pipeline, experiments and analysis are implemented
+and tested: 17 unit tests, plus an end-to-end CPU run of every experiment type with a tiny random model.
+A first attempt at the core grid on a Kaggle T4 logged 418 of its 462 runs. One training run in it failed,
+which led to a restart rule, recorded in the [protocol](docs/protocol.md#changes-after-the-protocol-was-fixed).
+Results will be posted once the grid is complete.
 
 ## Questions
 
@@ -66,8 +68,9 @@ baseline and seed SDs. The full protocol was fixed before any results: [docs/pro
 **Kaggle or Colab (free GPU):** open
 [`notebooks/run_on_kaggle_or_colab.ipynb`](notebooks/run_on_kaggle_or_colab.ipynb), turn on a GPU (and
 Internet on Kaggle), and run all cells. It clones this repository, or on Kaggle uses the repository folder
-if you add it as a private dataset. The core grid is roughly 8-10 GPU-hours (estimated). Runs
-resume, so it can be spread over several sessions.
+if you add it as a private dataset. The core grid takes roughly 7-9 GPU-hours on a Kaggle T4 (from the
+first attempt). On Kaggle, use *Save Version → Save & Run All* so the output is kept. Runs resume, so the
+grid can be spread over several sessions.
 
 **Locally:**
 
