@@ -125,11 +125,12 @@ handles this in four ways:
 
 ## Compute
 
-From the first attempt's log on a Kaggle T4 (December 2026), `core.yaml` takes roughly 7-9 GPU-hours:
-- **Measured:** 4.9 hours of per-run time across 418 runs. The largest single run, XLM-R on all OSACT 2022
-  training data, took 5 minutes.
-- **Estimated from step rates:** about 1.7 hours for the 30 stage-1 trainings.
-- **Not timed:** translating the test sets, which probably takes about an hour.
+The complete `core.yaml` grid ran in one Kaggle session on a T4 (8–9 December 2026). It took 8.6 hours
+from start to finish:
+- **Experiment grid:** 6.75 hours for the 450 runs, including the 30 stage-1 trainings. The largest single
+  run, XLM-R on all OSACT 2022 training data, took about 5 minutes.
+- **Everything else:** about 1.8 hours. This covers downloading and preparing the data and translating the
+  test sets before the grid, and the tables, figures and bootstrap CIs after it.
 
 `extended.yaml` needs about as much again. Kaggle's free tier gives a weekly GPU quota (about 30 hours at the
 time of writing; check your account) and sessions of up to 12 hours.

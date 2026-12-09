@@ -13,11 +13,11 @@ General offensive and abusive language stands in for the harms Malaki looked for
 exists for it in several dialects, and it is a safe proxy: **no data is created, collected or generated
 here.**
 
-**Status (December 2026): no results yet.** The data pipeline, experiments and analysis are implemented
-and tested: 17 unit tests, plus an end-to-end CPU run of every experiment type with a tiny random model.
-A first attempt at the core grid on a Kaggle T4 logged 418 of its 462 runs. One training run in it failed,
-which led to a restart rule, recorded in the [protocol](docs/protocol.md#changes-after-the-protocol-was-fixed).
-Results will be posted once the grid is complete.
+**Status (December 2026): core experiments complete.** All 450 runs of the core grid (7 Arabic test
+sets, 3 seeds) ran in one Kaggle T4 session. The findings are [below](#results), and every table, figure
+and per-run score is in [`results/core/`](results/core). The code has 17 unit tests, plus an end-to-end
+CPU run of every experiment type with a tiny random model. Next are the extended grid and the explanation
+study.
 
 ## Questions
 
@@ -63,14 +63,79 @@ k ∈ {0, 100, 500, 2000, all}, with 3 seeds and nested samples that keep each d
 no dev set is used for selection (true few-shot). Macro-F1 is reported with AUROC, a majority-class
 baseline and seed SDs. The full protocol was fixed before any results: [docs/protocol.md](docs/protocol.md).
 
+## Results
+
+These come from the core grid: 450 runs over the 7 Arabic test sets. Scores are macro-F1, averaged over
+3 seeds. [`tables.md`](results/core/tables.md) has every condition with seed SDs, AUROC and
+training-fit counts. [`runs_with_ci.csv`](results/core/runs_with_ci.csv) has every run with a 95%
+bootstrap CI.
+
+![English transfer against the in-dialect ceiling, per test set](results/core/fig_transfer_gap.png)
+
+**1. English transfer leaves a large gap.** XLM-R fine-tuned on English OLID scores 0.53–0.65 on the
+Arabic test sets. That is 0.20–0.37 below MARBERT trained on all the target data, which scores
+0.83–0.93. Translate-test (NLLB-200 600M into English, then RoBERTa) does better, at 0.60–0.70 for its
+better variant, but is still 0.14–0.29 short. mBERT hardly transfers at all: it labels only 0–2% of
+items offensive, so its scores stay within 0.06 of the majority-class baseline. The English-trained
+models also miss offensive posts. XLM-R flags 12–24% of items, while the true rate is 30–59% on six of
+the seven sets.
+
+**2. The gap differs between test sets, but this design cannot tie that to dialect.** It is widest on
+Saudi (0.37) and narrowest on MPOLD (0.20), but each dialect comes from a different dataset (see
+[caveats](#caveats)). On the five single-dialect sets, telling NLLB that the source was MSA, rather than
+naming the dialect, scored higher: by 0.02–0.05 on Levantine, Tunisian, Moroccan and Egyptian, and by
+0.003 on Saudi.
+
+![Learning curves per test set](results/core/fig_learning_curves.png)
+
+**3. A hundred Arabic examples beat every English route.** MARBERT fine-tuned on only 100 target
+examples beats the best English route with no target data on every test set, by 0.05 (MPOLD) to 0.19
+(Saudi). It also beats XLM-R trained on English first and then on the same 100 examples, by 0.07–0.15.
+With 500 examples MARBERT is within 0.02–0.07 of its all-data score. XLM-R needs English training plus
+about 2,000 target examples to reach MARBERT's 100-example score: within ±0.05 on the six sets that have
+that many. AraBERT and MARBERT are close. With all the data they are within 0.025 of each other, and at
+100 examples MARBERT is ahead on 5 of the 7 sets.
+
+![Effect of training on English or on other Arabic datasets first](results/core/fig_starting_point.png)
+
+**4. Other Arabic datasets are a better head start than English.** MARBERT trained on the other six
+Arabic datasets, with no target data at all, scores 0.67–0.86. That beats every English route on every
+set, by 0.06–0.17. It comes within 0.03–0.05 of the all-data ceiling on Egyptian, Levantine and MPOLD,
+but stays 0.16–0.23 short on Moroccan and Saudi. Adding 100 target examples to this head start beats
+100 examples alone by 0.04–0.07, except on Saudi (−0.015). By 500 examples the head start is worth 0.02
+or less.
+
+**5. XLM-R on its own is unstable with small Arabic training sets.** Trained only on target data, 9 of
+its 81 runs predicted the same class for every test item. Seven of these were on MPOLD, including all
+three seeds at 500 examples, and its seed SDs reach 0.14–0.15 on MPOLD, Moroccan and Tunisian. None of
+the 60 XLM-R runs that trained on English first did this.
+
+For a project like Malaki, this means that labelling a few hundred examples in the target dialect, or
+reusing other Arabic datasets, is worth more than any of the English routes tested here.
+
+### Caveats
+
+- **Dialect and dataset are confounded.** Each dialect comes from a single dataset, with its own
+  platform, period, annotation guidelines and definition of "offensive". Differences between dialects
+  here may be differences between datasets ([protocol](docs/protocol.md)).
+- **The Egyptian test set is small** (219 items). Its per-run 95% CIs have a median width of 0.11,
+  against 0.03–0.08 on the other sets. It has only 765 training items, so the 2,000-example runs are
+  skipped for it.
+- **Fixed hyperparameters, 3 seeds, one English source (OLID), one MT model.** Nothing was tuned, so
+  these are not the best scores any of these models can reach. HateXplain as a source, OPUS-MT and more
+  seeds are in `extended.yaml`.
+- **The stage-1 restart rule was added after a first attempt.** It depends on training losses only,
+  never on test scores. It retrained 1 of the 30 stage-1 models (XLM-R on English, seed 0). See the
+  protocol's [change log](docs/protocol.md#changes-after-the-protocol-was-fixed).
+
 ## Run it
 
 **Kaggle or Colab (free GPU):** open
 [`notebooks/run_on_kaggle_or_colab.ipynb`](notebooks/run_on_kaggle_or_colab.ipynb), turn on a GPU (and
 Internet on Kaggle), and run all cells. It clones this repository, or on Kaggle uses the repository folder
-if you add it as a private dataset. The core grid takes roughly 7-9 GPU-hours on a Kaggle T4 (from the
-first attempt). On Kaggle, use *Save Version → Save & Run All* so the output is kept. Runs resume, so the
-grid can be spread over several sessions.
+if you add it as a private dataset. The core grid took 8.6 hours in one Kaggle T4 session, including
+data preparation and translation. On Kaggle, use *Save Version → Save & Run All* so the output is kept.
+Runs resume, so the grid can be spread over several sessions.
 
 **Locally:**
 
@@ -101,7 +166,7 @@ pytest -q                                # unit tests (no GPU needed)
 
 ## Roadmap
 
-- [ ] Run `core.yaml` on Kaggle; publish the tables and figures in `results/core/`
+- [x] Run `core.yaml` on Kaggle; publish the tables and figures in `results/core/`
 - [ ] Run `extended.yaml` (mBERT, CAMeLBERT, HateXplain as source, OPUS-MT, extra seeds)
 - [ ] Break down errors by automatically identified dialect within OSACT 2022 and MPOLD
 - [ ] Ask the ADHAR authors for their dataset (it has a dialect label on every tweet)
